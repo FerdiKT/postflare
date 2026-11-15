@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { youtubeReplyParent, youtube } from "../../worker/providers/youtube";
 import { counted } from "../../worker/providers/budget";
 import { MetricsUnavailableError, ProviderError } from "../../worker/providers/errors";
@@ -202,6 +202,8 @@ describe("youtube", () => {
       }),
     );
     expect(res.status).toBe("published");
+    // Private until publishAt: the post counts as published from then on.
+    expect(res).toMatchObject({ liveAt: Date.parse("2030-01-01T10:00:00.000Z") });
     expect(m.requests[0].json.status).toMatchObject({ privacyStatus: "private", publishAt: "2030-01-01T10:00:00.000Z" });
     expect(m.requests[0].json.snippet.title).toBe("T #Shorts");
     const thumb = m.requests.find((r) => r.url.includes("thumbnails/set"))!;
@@ -378,6 +380,47 @@ describe("youtube metrics", () => {
 
     const hidden = mockFetch([[`GET ${API}/channels`, () => ({ items: [{ id: "UC1", statistics: { viewCount: "1", subscriberCount: "0", hiddenSubscriberCount: true, videoCount: "2" } }] })]]);
     expect(await youtube.accountMetrics!(testContext(hidden.fetch, app), acc())).toEqual({ posts: 2, extra: { channel_views: 1 } });
+  });
+
+  it("account metrics add the channel's own YouTube Analytics totals (every video), windows ending at the last day with data", async () => {
+    const t = Date.UTC(2026, 10, 15, 12);
+    const day = (n: number) => new Date(Date.UTC(2026, 10, 13) - n * 86_400_000).toISOString().slice(0, 10); // 13 Nov = last day with data
+    // 20 days: 10 views, 30 minutes, +1 / -0 subscribers on the latest 7 days; 5 views on older days.
+    const rows = Array.from({ length: 20 }, (_, n) => [day(n), n < 7 ? 10 : 5, n < 7 ? 30 : 15, n < 7 ? 1 : 0, n === 0 ? 1 : 0]).reverse();
+    const m = mockFetch([
+      [`GET ${API}/channels`, () => ({ items: [{ id: "UC1", statistics: { viewCount: "281", subscriberCount: "0", hiddenSubscriberCount: false, videoCount: "5" } }] })],
+      [
+        "GET https://youtubeanalytics.googleapis.com/v2/reports",
+        () => ({ columnHeaders: [{ name: "day" }, { name: "views" }, { name: "estimatedMinutesWatched" }, { name: "subscribersGained" }, { name: "subscribersLost" }], rows }),
+      ],
+    ]);
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(t);
+    try {
+      const out = await youtube.accountMetrics!(testContext(m.fetch, app), acc());
+      expect(out.extra).toMatchObject({
+        channel_views: 281,
+        yt_views_7d: 70,
+        yt_views_prev_7d: 35,
+        yt_views_28d: 70 + 13 * 5,
+        yt_watch_minutes_7d: 210,
+        yt_subscribers_net_7d: 6,
+        yt_analytics_through: Date.UTC(2026, 10, 13),
+      });
+      const q = new URL(m.requests.find((r) => r.url.includes("youtubeanalytics"))!.url).searchParams;
+      expect(q.get("dimensions")).toBe("day");
+      expect(q.get("metrics")).toBe("views,estimatedMinutesWatched,subscribersGained,subscribersLost");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a failing channel report keeps the channels.list numbers", async () => {
+    const m = mockFetch([
+      [`GET ${API}/channels`, () => ({ items: [{ id: "UC1", statistics: { viewCount: "9", subscriberCount: "1", hiddenSubscriberCount: false, videoCount: "2" } }] })],
+      ["GET https://youtubeanalytics.googleapis.com/v2/reports", () => json({ error: { code: 500, message: "boom" } }, 500)],
+    ]);
+    expect(await youtube.accountMetrics!(testContext(m.fetch, app), acc())).toEqual({ followers: 1, posts: 2, extra: { channel_views: 9 } });
   });
 });
 

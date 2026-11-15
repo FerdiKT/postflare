@@ -87,7 +87,9 @@ export interface ReplyTarget {
 }
 
 export type PublishResult =
-  | { status: "published"; externalId: string; url?: string | null; data?: Record<string, unknown> }
+  /** `liveAt`: when the post becomes public, if later than now (a YouTube upload with publishAt stays private until
+   *  then): the post's published_at, so analytics and metric checkpoints start at the public time, not the upload. */
+  | { status: "published"; externalId: string; url?: string | null; data?: Record<string, unknown>; liveAt?: number }
   /** Platform still processing (video transcoding, IG container...). The workflow calls `checkStatus` later. */
   | { status: "pending"; state: Record<string, unknown>; retryAfterSeconds?: number };
 

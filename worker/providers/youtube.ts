@@ -65,6 +65,8 @@ interface UploadState {
   newPlaylist?: { title: string; privacy: string } | null;
   /** Caption track to insert after the upload (SRT / WebVTT text). */
   captions?: { text: string; language: string; name: string } | null;
+  /** Scheduled public time (ISO) of a private upload: the post counts as published from then (absent in older states). */
+  publishAt?: string | null;
 }
 
 /** Common BCP-47 codes for the language selects (YouTube accepts any BCP-47 tag through the API). */
@@ -443,7 +445,8 @@ async function finish(ctx: ProviderContext, token: string, state: UploadState, v
       ctx.log("warn", `YouTube: video uploaded but adding it to the playlist failed: ${(err as Error).message}`);
     }
   }
-  return { status: "published", externalId: videoId, url: `https://www.youtube.com/watch?v=${videoId}` };
+  const liveAt = state.publishAt ? Date.parse(state.publishAt) : NaN;
+  return { status: "published", externalId: videoId, url: `https://www.youtube.com/watch?v=${videoId}`, ...(liveAt > Date.now() ? { liveAt } : {}) };
 }
 
 /** Upload as far as the budget allows; transient failures become "pending" so checkStatus resumes the same session. */
@@ -484,6 +487,42 @@ async function analyticsReport(ctx: ProviderContext, token: string, account: { m
       throw missingScope(NAME, ANALYTICS_SCOPE);
     throw readable(err);
   }
+}
+
+/**
+ * Channel totals from one daily YouTube Analytics report (35 days, every video of the channel, not only the posts
+ * published through Postflare in a range). Windows end at the last day with data (the API lags 1-3 days):
+ * yt_views_7d / yt_views_prev_7d / yt_views_28d, yt_watch_minutes_7d / _28d, yt_subscribers_net_7d / _28d and
+ * yt_analytics_through (epoch ms, start of that UTC day). One fetch.
+ */
+export async function channelTotals(ctx: ProviderContext, token: string, account: { meta: Record<string, unknown> }, t = Date.now()): Promise<Record<string, number>> {
+  if (fetchesLeft(ctx) < 1) return {};
+  const report = await analyticsReport(ctx, token, account, {
+    startDate: ymd(t - 35 * DAY),
+    endDate: ymd(t),
+    metrics: "views,estimatedMinutesWatched,subscribersGained,subscribersLost",
+    dimensions: "day",
+    sort: "day",
+  });
+  const rows = rowsOf(report).filter((r) => typeof r.day === "string");
+  if (!rows.length) return {};
+  const through = Date.parse(`${rows.reduce((m, r) => (String(r.day) > m ? String(r.day) : m), "")}T00:00:00Z`);
+  const sum = (key: string, fromDays: number, toDays: number) =>
+    rows.reduce((a, r) => {
+      const age = Math.round((through - Date.parse(`${r.day}T00:00:00Z`)) / DAY); // 0 = the last day with data
+      return age >= fromDays && age < toDays ? a + (count(r[key]) ?? 0) : a;
+    }, 0);
+  const net = (from: number, to: number) => sum("subscribersGained", from, to) - sum("subscribersLost", from, to);
+  return {
+    yt_views_7d: sum("views", 0, 7),
+    yt_views_prev_7d: sum("views", 7, 14),
+    yt_views_28d: sum("views", 0, 28),
+    yt_watch_minutes_7d: Math.round(sum("estimatedMinutesWatched", 0, 7)),
+    yt_watch_minutes_28d: Math.round(sum("estimatedMinutesWatched", 0, 28)),
+    yt_subscribers_net_7d: net(0, 7),
+    yt_subscribers_net_28d: net(0, 28),
+    yt_analytics_through: through,
+  };
 }
 
 /** Rows as objects keyed by column name. */
@@ -816,6 +855,7 @@ export const youtube: Provider = {
       playlistId: post.settings.playlist ? String(post.settings.playlist) : null,
       newPlaylist: newPlaylistOf(post.settings, resource.status),
       captions: captionsOf(post.settings),
+      publishAt: resource.status.publishAt ?? null,
     };
     return advance(ctx, token, state, 0);
   },
@@ -910,16 +950,26 @@ export const youtube: Provider = {
     return out;
   },
 
-  /** channels.list statistics of the connected channel. Hidden subscriber counts are left out. */
+  /**
+   * channels.list statistics of the connected channel (hidden subscriber counts are left out) plus the channel's own
+   * YouTube Analytics totals (every video, whenever it was published): see channelTotals.
+   */
   async accountMetrics(ctx, account) {
     const channelId = String(account.meta.channelId ?? account.externalId);
-    const res = await ytRead<{ items?: any[] }>(ctx, String(account.credentials.accessToken), "/channels", { part: "statistics", id: channelId });
+    const token = String(account.credentials.accessToken);
+    const res = await ytRead<{ items?: any[] }>(ctx, token, "/channels", { part: "statistics", id: channelId });
     const st = res?.items?.[0]?.statistics;
     if (!st) throw new ProviderError(`YouTube channel ${channelId} was not found`, "invalid");
+    let totals: Record<string, number> = {};
+    try {
+      totals = await channelTotals(ctx, token, account);
+    } catch (err) {
+      ctx.log("warn", `YouTube Analytics channel report failed (channel totals left out): ${(err as Error).message}`);
+    }
     return compact({
       followers: st.hiddenSubscriberCount ? undefined : count(st.subscriberCount),
       posts: count(st.videoCount),
-      extra: { channel_views: count(st.viewCount) } as Record<string, number>,
+      extra: { channel_views: count(st.viewCount), ...totals } as Record<string, number>,
     });
   },
 };

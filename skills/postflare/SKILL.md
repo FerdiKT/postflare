@@ -174,6 +174,11 @@ so the newest posts are incomplete; `postflare analytics refresh --post <id>` co
 1-3 days), and from the 7d/30d snapshots a retention curve and traffic sources (`postflare posts show <id> --json` →
 `metrics.details`: `retention` = [elapsed share 0.01..1, share of viewers still watching], `trafficSources` = views per
 source like YT_SEARCH, RELATED_VIDEO, SHORTS, EXT_URL). Impressions / thumbnail click-through rate are not available.
+`analytics` counts the posts published in the range: a YouTube upload with `publishAt` counts from its public time, not
+the upload. Channel-level YouTube numbers (every video, whenever published) are in `postflare accounts --json` →
+`metricsStatus.metrics.extra` (daily): `channel_views` (lifetime), `yt_views_7d`, `yt_views_prev_7d`, `yt_views_28d`,
+`yt_watch_minutes_7d` / `_28d`, `yt_subscribers_net_7d` / `_28d` and `yt_analytics_through` (epoch ms of the last day
+with data: YouTube Analytics lags 1-3 days, the windows end there).
 
 ## Pitfalls
 

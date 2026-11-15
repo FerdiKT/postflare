@@ -187,6 +187,7 @@ export class PublishWorkflow extends WorkflowEntrypoint<Env, PublishParams> {
     const markResult = await step.do("mark published", async () => {
       const db = this.env.DB;
       const t = now();
+      const liveAt = typeof result.liveAt === "number" && result.liveAt > t ? result.liveAt : t;
       const notify = postPushStatement(this.env, db, postId, revision, "published", t);
       // Guarded: an instance whose post was resolved, edited or retried meanwhile must not overwrite it. The log, the
       // usage event and the push targets join the same batch, guarded on this update (one round trip).
@@ -196,7 +197,8 @@ export class PublishWorkflow extends WorkflowEntrypoint<Env, PublishParams> {
             // Analytics start an hour after publishing (lib/metrics.ts); `external_data` is passed to postMetrics.
             "UPDATE posts SET status = 'published', external_id = ?, external_url = ?, external_data = ?, published_at = ?, updated_at = ?, metrics_next_at = ?, metrics_fails = 0 WHERE id = ? AND revision = ? AND status = 'publishing'",
           )
-          .bind(root.externalId, root.url, Object.keys(root.data).length ? JSON.stringify(root.data) : null, t, t, nextCheckpoint(t, t), postId, revision),
+          // A scheduled YouTube upload (private until publishAt) is published from its public time on.
+          .bind(root.externalId, root.url, Object.keys(root.data).length ? JSON.stringify(root.data) : null, liveAt, t, nextCheckpoint(liveAt, t), postId, revision),
         guardedLog(db, postId, revision, "published", t, "info", `Published${root.url ? `: ${root.url}` : ` (id ${root.externalId})`}`),
         // +1: the "load thread" step that always follows (follow-ups record their own steps; "notify" is not counted).
         publishEventStatement(db, { postId, revision, status: "published", t, meter: { ...meter, steps: meter.steps + 1 } }),
