@@ -180,6 +180,13 @@ the upload. Channel-level YouTube numbers (every video, whenever published) are 
 `yt_watch_minutes_7d` / `_28d`, `yt_subscribers_net_7d` / `_28d` and `yt_analytics_through` (epoch ms of the last day
 with data: YouTube Analytics lags 1-3 days, the windows end there).
 
+**Reading many posts (daily routines):** one call, not one per post. `postflare analytics top --account <sel> --range 30d
+--sort publishedAt --limit 200 --json` returns every published post of the range with its latest metrics (views, watch
+time, avg view %, engagements, campaign results). Use `posts show <id>` only for the few posts whose `details`
+(retention, traffic sources) you need. Never loop `posts show` over every post, and never in parallel (`xargs -P`): all
+agents on one machine share a per-IP limit (120 requests / 10 s). The CLI waits and retries on HTTP 429 by itself
+(Retry-After, up to 4 times; `POSTFLARE_MAX_RETRIES`).
+
 ## Pitfalls
 
 - **TikTok privacy must be chosen** (`privacy_level`, no default; options per account: `postflare accounts options

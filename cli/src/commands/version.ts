@@ -19,7 +19,7 @@ export const version: Command = {
     } catch {
       /* not logged in: CLI version only */
     }
-    if (url) server = await serverVersion(ctx.api);
+    if (url) server = await serverVersion(ctx.api, ctx.versionCachePath, { fresh: true });
     const warning = compatWarning(server, VERSION);
     if (ctx.json) {
       return printJson({

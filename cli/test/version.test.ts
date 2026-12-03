@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,7 @@ beforeEach(() => {
   err = "";
   paths = [];
   resetCompatCache();
+  rmSync(join(dir, "server-version.json"), { force: true });
   vi.spyOn(process.stdout, "write").mockImplementation((s: any) => ((out += String(s)), true));
   vi.spyOn(process.stderr, "write").mockImplementation((s: any) => ((err += String(s)), true));
 });
@@ -104,5 +105,26 @@ describe("compatibility warning", () => {
     expect(compatWarning({ version: "0.0.1", commit: "x", apiVersion: 0 }, "1.0.0")).toMatch(/older than postflare CLI 1\.0\.0 supports \(API 1\+\)\. Update the server/);
     expect(compatWarning({ version: "0.1.0", commit: "x", apiVersion: 1 }, "1.0.0")).toBeNull();
     expect(compatWarning(null, "1.0.0")).toBeNull();
+  });
+});
+
+describe("server version cache", () => {
+  it("reuses the server version for 24 h across runs: a loop of commands does not double its requests", async () => {
+    const body = { version: "0.3.0", commit: "abc1234", apiVersion: 1 };
+    expect(await run(["accounts", "--json"], deps({ status: 200, body }))).toBe(0);
+    expect(paths).toContain("/api/version");
+    expect(existsSync(join(dir, "server-version.json"))).toBe(true);
+    resetCompatCache(); // a new process
+    paths = [];
+    expect(await run(["accounts", "--json"], deps({ status: 200, body }))).toBe(0);
+    expect(paths).toContain("/api/accounts");
+    expect(paths).not.toContain("/api/version");
+    // `postflare version` always asks the server.
+    resetCompatCache();
+    paths = [];
+    out = "";
+    expect(await run(["version", "--json"], deps({ status: 200, body: { ...body, version: "0.4.0" } }))).toBe(0);
+    expect(paths).toEqual(["/api/version"]);
+    expect(JSON.parse(out).server.version).toBe("0.4.0");
   });
 });

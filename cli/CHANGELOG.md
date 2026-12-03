@@ -8,6 +8,10 @@ file is maintained by release-please from Conventional Commits touching `cli/`.
 
 ### Features
 
+* HTTP 429: wait for `Retry-After` (10 s without one, plus jitter) and retry, up to 4 times (`POSTFLARE_MAX_RETRIES`).
+* The server version check is cached for 24 h (`server-version.json` next to the config), halving the requests of
+  command loops; `postflare version` always asks the server.
+
 * `postflare playbooks [query]`, `playbooks search`, `playbooks show <id> [--prompt]` and `playbooks stats`;
   `post --playbook <id>@<version> --variant A`, `posts edit --playbook/--no-playbook/--variant`, `posts --playbook`.
   The bundled skill tells agents to look up a playbook before writing and to attribute posts.

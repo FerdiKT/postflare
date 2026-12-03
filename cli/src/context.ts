@@ -1,7 +1,8 @@
 import { Api, type FetchLike } from "./api.js";
 import { serverVersion } from "./compat.js";
 import type { CommandDef, Parsed } from "./args.js";
-import { resolveAuth, type ResolvedAuth } from "./config.js";
+import { configPath, resolveAuth, type ResolvedAuth } from "./config.js";
+import { dirname, join } from "node:path";
 import { resolveAccounts, usesGroups } from "./resolve.js";
 import type { AccountDTO, AccountGroupDTO, ProviderInfo } from "./types.js";
 
@@ -50,9 +51,14 @@ export class Ctx {
     if (!this._api) {
       this._api = new Api(this.auth.url, this.auth.key, this.deps.fetch);
       // Server compatibility check, in parallel with the command (main.ts prints its warning at the end).
-      if (!this.env.POSTFLARE_NO_VERSION_CHECK) void serverVersion(this._api);
+      if (!this.env.POSTFLARE_NO_VERSION_CHECK) void serverVersion(this._api, this.versionCachePath);
     }
     return this._api;
+  }
+
+  /** Server versions seen in the last 24 h (next to the config file). */
+  get versionCachePath(): string {
+    return join(dirname(configPath(this.env)), "server-version.json");
   }
 
   /** The API client if the command used one (for the compatibility warning). */

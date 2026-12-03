@@ -132,7 +132,15 @@ postflare analytics --range 7d --json | jq '.summary.totals'
 The CLI is versioned and released separately from the server (tags `cli-v*`, changes in [CHANGELOG.md](CHANGELOG.md)).
 Servers report their REST API version at `GET /api/version`; when it is older or newer than this CLI supports, the CLI
 prints one warning on stderr suggesting which side to update (`POSTFLARE_NO_VERSION_CHECK=1` turns the check off).
-Servers without that endpoint are assumed compatible.
+Servers without that endpoint are assumed compatible. The server's version is cached for 24 h next to the config file
+(`server-version.json`), so other commands do not ask again; `postflare version` always does.
+
+## Rate limits
+
+An instance may cap requests per IP (postflare.ferdi.app: 120 per 10 s). On HTTP 429 the CLI waits for `Retry-After`
+(10 s when there is none) and sends the request again, up to 4 times (`POSTFLARE_MAX_RETRIES`, 0 turns it off), with a
+note on stderr. To read many posts, use one `postflare analytics top --account <sel> --sort publishedAt --limit 200
+--json` instead of `posts show` per post.
 
 ## Development
 
