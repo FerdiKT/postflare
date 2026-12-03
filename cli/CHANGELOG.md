@@ -16,6 +16,30 @@ file is maintained by release-please from Conventional Commits touching `cli/`.
   `post --playbook <id>@<version> --variant A`, `posts edit --playbook/--no-playbook/--variant`, `posts --playbook`.
   The bundled skill tells agents to look up a playbook before writing and to attribute posts.
 
+## [0.4.0](https://github.com/FerdiKT/postflare/compare/cli-v0.3.0...cli-v0.4.0) (2026-12-03)
+
+
+### Features
+
+* **cli:** account groups (groups, accounts group, --group, group:&lt;name&gt; selector) ([df6b0bb](https://github.com/FerdiKT/postflare/commit/df6b0bb932f9546217328c9a902a564b8b4bf660))
+* **cli:** apps, links, --app and installs/revenue in analytics ([e4148ad](https://github.com/FerdiKT/postflare/commit/e4148adc1bace2249111697abf8dfc10c903294a))
+* **cli:** print where to manage the plan on 402 plan_limit errors ([f4e2c3f](https://github.com/FerdiKT/postflare/commit/f4e2c3fea99f6833654e1ce6d546176fd8624a8d))
+* **media:** delete files N days after every post using them is published; media gc and media status ([386e41c](https://github.com/FerdiKT/postflare/commit/386e41cd1572a48883567fca4fdabd5c4cb77c6d))
+* serve media from an R2 custom domain (MEDIA_PUBLIC_URL) and add image thumbnails ([3e31e2b](https://github.com/FerdiKT/postflare/commit/3e31e2b199a1e3474005dd8fb204a8c4b2fc5f02))
+
+
+### Bug Fixes
+
+* **accounts:** record reconnects and keep working analytics on reconnect ([d0aec23](https://github.com/FerdiKT/postflare/commit/d0aec23adda45e507014a6658861b6366041ec89))
+* **cli:** retry HTTP 429 with Retry-After; cache the server version check for 24 h ([d2fba95](https://github.com/FerdiKT/postflare/commit/d2fba95c787bd8c7af2180a12c2c23eadaddee65))
+* **youtube:** replies to a comment go under it (comments.insert with parentId) ([4614d37](https://github.com/FerdiKT/postflare/commit/4614d371b8108e19cdbe2a0e8bd389a178771ac9))
+* **youtube:** scheduled uploads count as published from publishAt; channel-level YouTube Analytics totals in account metrics ([70c7d8f](https://github.com/FerdiKT/postflare/commit/70c7d8fccd7151ff5f9c1f4fab9ee7e3e4eb1464))
+
+
+### Documentation
+
+* account groups (API, permissions, README, CLI, skill) ([13a4e4c](https://github.com/FerdiKT/postflare/commit/13a4e4ccaa15066188f1ce47cccac7bdeecf581c))
+
 ## [0.3.0](https://github.com/FerdiKT/postflare/compare/cli-v0.2.0...cli-v0.3.0) (2026-10-17)
 
 
