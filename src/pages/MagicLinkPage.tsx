@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useState, type FormEvent } from "react";
 import { Link } from "react-router";
 import { LogIn } from "lucide-react";
 import { Button } from "../components/ui/Button";
-import { api, errorMessage } from "../lib/api";
+import { Field, Input } from "../components/ui/Form";
+import { ApiError, api, errorMessage } from "../lib/api";
 import { AuthShell, FormError } from "./AuthPage";
 
 /**
@@ -15,15 +16,20 @@ export function MagicLinkPage() {
     token ? null : "This sign-in link is incomplete. Open it again from the email, or request a new one.",
   );
   const [busy, setBusy] = useState(false);
+  const [otpNeeded, setOtpNeeded] = useState(false);
+  const [otp, setOtp] = useState("");
 
-  async function signIn() {
+  async function signIn(e?: FormEvent) {
+    e?.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      await api.auth.verifyMagicLink(token);
+      await api.auth.verifyMagicLink(token, otpNeeded ? otp.trim() : undefined);
       // A full reload: the link may sign in a different user than the current session.
       window.location.replace("/");
     } catch (err) {
+      // Two-step verification is on: the link stays valid until the code is right.
+      if (err instanceof ApiError && err.code === "mfa_required" && !otpNeeded) return setOtpNeeded(true);
       setError(errorMessage(err));
     } finally {
       setBusy(false);
@@ -35,9 +41,18 @@ export function MagicLinkPage() {
       <div className="space-y-4">
         {error && <FormError>{error}</FormError>}
         {token && (
-          <Button variant="primary" size="lg" className="w-full" loading={busy} onClick={signIn}>
-            <LogIn className="size-4" /> Sign in
-          </Button>
+          <form onSubmit={signIn} className="space-y-4">
+            {otpNeeded && (
+              <Field label="Two-step verification code" help="The 6-digit code from your authenticator app, or one of your recovery codes.">
+                {(id) => (
+                  <Input id={id} autoFocus inputMode="numeric" autoComplete="one-time-code" value={otp} onChange={(e) => setOtp(e.target.value)} placeholder="123456" maxLength={20} required />
+                )}
+              </Field>
+            )}
+            <Button type="submit" variant="primary" size="lg" className="w-full" loading={busy} disabled={otpNeeded && !otp.trim()}>
+              <LogIn className="size-4" /> Sign in
+            </Button>
+          </form>
         )}
         <Link to="/login" className="block text-center text-sm font-medium text-brand-600 hover:text-brand-700">
           Back to sign in

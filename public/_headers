@@ -2,6 +2,7 @@
 # deletion pages). Responses of the Worker get theirs from worker/lib/headers.ts: keep both in sync. The Worker renders
 # /privacy/, /terms/ and /data-deletion/ with this "/*" CSP (APP_CSP). The app allows Cloudflare Turnstile (script + iframe).
 /*
+  Strict-Transport-Security: max-age=31536000; includeSubDomains
   X-Content-Type-Options: nosniff
   Referrer-Policy: strict-origin-when-cross-origin
   X-Frame-Options: DENY

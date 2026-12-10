@@ -149,14 +149,26 @@ describe("device token as a principal", () => {
     expect((await call({ token: t.json.token }, "/api/me")).status).toBe(401);
   });
 
-  it("a password change from the app keeps this device and signs out the others", async () => {
+  it("password and email changes are refused from the app (web session only)", async () => {
     const a = (await deviceLogin("olga@example.com", PW, "A")).json.token;
-    const b = (await deviceLogin("olga@example.com", PW, "B")).json.token;
-    expect((await call({ token: a }, "/api/me/password", { body: { current: PW, next: "password456" } })).status).toBe(200);
-    expect((await call({ token: a }, "/api/me")).status).toBe(200);
-    expect((await call({ token: b }, "/api/me")).status).toBe(401);
-    expect((await call(owner, "/api/me")).status).toBe(401);
-    expect((await call({ token: a }, "/api/me/password", { body: { current: "password456", next: PW } })).status).toBe(200);
+    const pw = await call({ token: a }, "/api/me/password", { body: { current: PW, next: "password456" } });
+    expect(pw.status).toBe(403);
+    expect(pw.json.code).toBe("session_required");
+    const em = await call({ token: a }, "/api/me", { method: "PATCH", body: { email: "olga2@example.com", currentPassword: PW } });
+    expect(em.status).toBe(403);
+    expect((await call({ token: a }, "/api/me")).json.user.email).toBe("olga@example.com");
+  });
+
+  it("a password change on the web signs out every device and other session", async () => {
+    const a = (await deviceLogin("olga@example.com", PW, "A")).json.token;
+    const other = { cookie: (await call(null, "/api/auth/login", { body: { email: "olga@example.com", password: PW }, headers: nextIp() })).cookie! };
+    const res = await call(owner, "/api/me/password", { body: { current: PW, next: "password456" } });
+    expect(res.status).toBe(200);
+    expect((await call({ token: a }, "/api/me")).status).toBe(401);
+    expect((await call(other, "/api/me")).status).toBe(401);
+    owner = { cookie: res.cookie! };
+    expect((await call(owner, "/api/me")).status).toBe(200);
+    expect((await call(owner, "/api/me/password", { body: { current: "password456", next: PW } })).status).toBe(200);
     owner = { cookie: (await call(null, "/api/auth/login", { body: { email: "olga@example.com", password: PW }, headers: nextIp() })).cookie! };
     token = (await deviceLogin("olga@example.com")).json.token;
   });

@@ -11,6 +11,8 @@ import {
   type RoleRow,
 } from "../lib/users";
 import { newId, now } from "../lib/util";
+import { listAudit } from "../lib/audit";
+import { disableMfa } from "../lib/mfa";
 
 /** Roles, permission catalog (readable by every signed-in user) and user management (instance admins). */
 export const userRoutes = new Hono<AppEnv>();
@@ -121,6 +123,7 @@ interface UserRow {
   role_name: string;
   created_at: number;
   last_login_at: number | null;
+  mfa: number;
 }
 
 async function listUsers(db: D1Database, id?: string): Promise<UserDTO[]> {
@@ -128,7 +131,8 @@ async function listUsers(db: D1Database, id?: string): Promise<UserDTO[]> {
   const [users, memberships] = await db.batch<any>([
     db
       .prepare(
-        `SELECT u.id, u.name, u.email, u.status, u.role_id, r.name AS role_name, u.created_at, u.last_login_at
+        `SELECT u.id, u.name, u.email, u.status, u.role_id, r.name AS role_name, u.created_at, u.last_login_at,
+           EXISTS (SELECT 1 FROM user_mfa f WHERE f.user_id = u.id AND f.status = 'active') AS mfa
          FROM users u JOIN roles r ON r.id = u.role_id ${where} ORDER BY u.created_at`,
       )
       .bind(...(id ? [id] : [])),
@@ -155,6 +159,7 @@ async function listUsers(db: D1Database, id?: string): Promise<UserDTO[]> {
     workspaces: byUser.get(u.id) ?? [],
     createdAt: u.created_at,
     lastLoginAt: u.last_login_at,
+    ...(u.mfa ? { mfa: true as const } : {}),
   }));
 }
 
@@ -236,4 +241,28 @@ userRoutes.delete("/users/:id", manageUsers, async (c) => {
     db.prepare("DELETE FROM users WHERE id = ?").bind(target.id),
   ]);
   return c.json({ ok: true });
+});
+
+/**
+ * Turns off another user's two-step verification (lost phone and recovery codes). Admin only (instance.users.manage,
+ * which API keys never have); their sessions and app devices sign out. Logged.
+ */
+userRoutes.delete("/users/:id/mfa", manageUsers, async (c) => {
+  const id = c.req.param("id");
+  const user = await c.env.DB.prepare("SELECT id FROM users WHERE id = ? AND is_demo = 0").bind(id).first<{ id: string }>();
+  if (!user) return c.json({ error: "User not found" }, 404);
+  await disableMfa(c, id, c.var.user.id);
+  if (id !== c.var.user.id) {
+    await c.env.DB.batch([
+      c.env.DB.prepare("DELETE FROM devices WHERE user_id = ?").bind(id),
+      c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(id),
+    ]);
+  }
+  return c.json({ ok: true });
+});
+
+/** Security log of the whole instance (admins): ?userId=&before=&limit= */
+userRoutes.get("/admin/audit-log", manageUsers, async (c) => {
+  const before = Number(c.req.query("before")) || undefined;
+  return c.json({ items: await listAudit(c.env.DB, { userId: c.req.query("userId") || undefined, before, limit: Number(c.req.query("limit")) || 100 }) });
 });

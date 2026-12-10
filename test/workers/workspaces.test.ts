@@ -478,8 +478,12 @@ describe("users", () => {
   });
 
   it("updates the profile; emails stay unique", async () => {
-    expect((await call(vera, "/api/me", { method: "PATCH", body: { email: F_EMAIL.toUpperCase() } })).status).toBe(409);
-    const res = await call(vera, "/api/me", { method: "PATCH", body: { name: "Vera V", email: "vera.v@example.com" } });
+    // Changing the sign-in email needs the current password.
+    expect((await call(vera, "/api/me", { method: "PATCH", body: { email: "vera.x@example.com" } })).json.code).toBe("password_required");
+    expect((await call(vera, "/api/me", { method: "PATCH", body: { email: "vera.x@example.com", currentPassword: "wrong-one" } })).json.code).toBe("wrong_password");
+    const dup = await call(vera, "/api/me", { method: "PATCH", body: { email: F_EMAIL.toUpperCase(), currentPassword: "new-password-1" } });
+    expect(dup.status, dup.text).toBe(409);
+    const res = await call(vera, "/api/me", { method: "PATCH", body: { name: "Vera V", email: "vera.v@example.com", currentPassword: "new-password-1" } });
     expect(res.json).toMatchObject({ name: "Vera V", email: "vera.v@example.com" });
   });
 

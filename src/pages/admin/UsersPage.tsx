@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Ban, CheckCircle2, MailPlus, Trash2, UserPlus } from "lucide-react";
+import { Ban, ShieldOff, CheckCircle2, MailPlus, Trash2, UserPlus } from "lucide-react";
 import { InviteDialog } from "../../components/InviteDialog";
 import { InitialsAvatar } from "../../components/ui/Avatar";
 import { Button, IconButton } from "../../components/ui/Button";
@@ -50,6 +50,16 @@ export function UsersPage() {
       if (!ok) return;
     }
     await run(u, () => api.users.update(u.id, { status: u.status === "active" ? "disabled" : "active" }), u.status === "active" ? `${u.name} disabled` : `${u.name} enabled`);
+  };
+
+  const resetMfa = async (u: UserDTO) => {
+    const ok = await confirm({
+      title: `Turn off two-step verification for ${u.name}?`,
+      message: "Only when they lost their phone and their recovery codes. They are signed out everywhere and can sign in with their password, then turn it on again. API keys keep working.",
+      confirmLabel: "Turn off",
+      danger: true,
+    });
+    if (ok) await run(u, () => api.users.resetMfa(u.id), `Two-step verification turned off for ${u.name}`);
   };
 
   const remove = async (u: UserDTO) => {
@@ -154,11 +164,21 @@ export function UsersPage() {
                         ) : (
                           <Badge tone="red">Disabled</Badge>
                         )}
+                        {u.mfa && (
+                          <Badge tone="green" title="Two-step verification is on" className="ml-1">
+                            2FA
+                          </Badge>
+                        )}
                       </td>
                       <td className="whitespace-nowrap px-3 py-3 text-zinc-500">{u.lastLoginAt ? relativeTime(u.lastLoginAt) : "Never"}</td>
                       <td className="px-5 py-3">
                         {!self && (
                           <div className="flex justify-end gap-1">
+                            {u.mfa && (
+                              <IconButton label="Turn off two-step verification (lost phone)" size="sm" disabled={busy === u.id} onClick={() => void resetMfa(u)}>
+                                <ShieldOff className="size-4" />
+                              </IconButton>
+                            )}
                             <IconButton label={u.status === "active" ? "Disable" : u.status === "pending" ? "Activate (skip email confirmation)" : "Enable"} size="sm" disabled={busy === u.id} onClick={() => void toggleStatus(u)}>
                               {u.status === "active" ? <Ban className="size-4" /> : <CheckCircle2 className="size-4 text-emerald-600" />}
                             </IconButton>

@@ -13,6 +13,8 @@ import { baseUrl, getSetting, setSetting } from "../lib/settings";
 import { CAPTCHA_UNAVAILABLE, allowedHostnames, turnstileConfig, turnstileSiteKey, verifyTurnstile, type TurnstileAction } from "../lib/turnstile";
 import { createWorkspaceStatements, normalizeEmail, normalizeName, passwordError } from "../lib/users";
 import { listWorkspaces } from "./workspaces";
+import { audit } from "../lib/audit";
+import { mfaEnabled, mfaRequiredBody, verifyOtp } from "../lib/mfa";
 import { newId, now, parseJson, randomToken, sha256Hex } from "../lib/util";
 
 export const authRoutes = new Hono<AppEnv>();
@@ -158,11 +160,12 @@ const CAPTCHA_AFTER_FAILURES = 3;
 // Verified for unknown emails so they cost the same PBKDF2 as wrong passwords (no user enumeration by timing).
 const DUMMY_HASH = "pbkdf2$20000$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
-type LoginBody = { email?: unknown; password?: unknown; turnstileToken?: unknown; deviceName?: unknown };
+type LoginBody = { email?: unknown; password?: unknown; otp?: unknown; turnstileToken?: unknown; deviceName?: unknown };
 
 /**
  * Email + password check shared by the web sign-in and the iOS app's (POST /device): persistent per-IP and per-email
- * throttle, the bot check after 3 recent failures, pending and disabled users refused. The user id, or the error.
+ * throttle, the bot check after 3 recent failures, pending and disabled users refused, then the two-step code (`otp`)
+ * when the user turned it on (401 code "mfa_required" without it). The user id, or the error.
  */
 async function checkLogin(c: Context<AppEnv>, body: LoginBody): Promise<{ userId: string } | { response: Response }> {
   const ipKey = `login_fail:${throttleIp(c.req.header("cf-connecting-ip"))}`;
@@ -189,10 +192,17 @@ async function checkLogin(c: Context<AppEnv>, body: LoginBody): Promise<{ userId
     const [ipN, emailN] = await Promise.all([recordFailure(c.env, ipKey, ipF), email ? recordFailure(c.env, emailKey, emailF) : 0]);
     // From now on this IP or email needs the bot check: the sign-in form shows the widget.
     const captcha = Math.max(ipN, emailN) >= CAPTCHA_AFTER_FAILURES && !!(await turnstileSiteKey(c.env));
+    await audit(c, "login.fail", user?.id ?? null, user ? undefined : { email: email.slice(0, 200) });
     return { response: c.json({ error: "Wrong email or password", ...(captcha ? { captchaRequired: true } : {}) }, 401) };
   }
   if (user.status === "pending") return { response: c.json({ error: "Confirm your email first: open the link we sent you when you signed up" }, 403) };
   if (user.status !== "active") return { response: c.json({ error: "This account is disabled" }, 403) };
+  // Two-step verification (worker/lib/mfa.ts): the password alone does not sign in. Wrong codes have their own throttle.
+  const otp = await verifyOtp(c, user.id, body.otp);
+  if (!otp.ok) {
+    if (body.otp !== undefined && body.otp !== "") await audit(c, "login.mfa_fail", user.id, { reason: otp.error });
+    return { response: c.json(mfaRequiredBody(otp), otp.status) };
+  }
   await c.env.DB.batch([
     c.env.DB.prepare("DELETE FROM settings WHERE key IN (?, ?)").bind(ipKey, emailKey),
     c.env.DB.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").bind(now(), user.id),
@@ -200,6 +210,7 @@ async function checkLogin(c: Context<AppEnv>, body: LoginBody): Promise<{ userId
   if (needsRehash(user.password_hash)) {
     await c.env.DB.prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").bind(await hashPassword(password), now(), user.id).run();
   }
+  await audit(c, "login.success", user.id, { via: c.req.path.endsWith("/device") ? "app" : "web", mfa: otp.via });
   return { userId: user.id };
 }
 
@@ -343,14 +354,24 @@ authRoutes.post("/magic-link", async (c) => {
  */
 authRoutes.post("/magic-link/verify", async (c) => {
   if (!(await magicLinkEnabled(c.env))) return c.json({ error: NOT_ENABLED }, 404);
-  const body = await c.req.json<{ token?: unknown }>().catch(() => ({}) as { token?: unknown });
+  const body = await c.req.json<{ token?: unknown; otp?: unknown }>().catch(() => ({}) as { token?: unknown; otp?: unknown });
   const token = typeof body.token === "string" ? body.token.trim() : "";
   if (!/^[\w-]{20,100}$/.test(token)) return c.json({ error: INVALID_LINK }, 400);
   const t = now();
+  const tokenHash = await sha256Hex(token);
+  // Two-step verification: the code is checked before the link is used up, so a missing or wrong code keeps it valid.
+  const pending = await c.env.DB.prepare("SELECT user_id FROM magic_links WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? AND purpose = 'login'")
+    .bind(tokenHash, t)
+    .first<{ user_id: string }>();
+  if (!pending) return c.json({ error: INVALID_LINK }, 400);
+  if (await mfaEnabled(c.env.DB, pending.user_id)) {
+    const otp = await verifyOtp(c, pending.user_id, body.otp);
+    if (!otp.ok) return c.json(mfaRequiredBody(otp), otp.status);
+  }
   const row = await c.env.DB.prepare(
     "UPDATE magic_links SET used_at = ? WHERE token_hash = ? AND used_at IS NULL AND expires_at > ? AND purpose = 'login' RETURNING user_id",
   )
-    .bind(t, await sha256Hex(token), t)
+    .bind(t, tokenHash, t)
     .first<{ user_id: string }>();
   if (!row) return c.json({ error: INVALID_LINK }, 400);
   const user = await c.env.DB.prepare("SELECT status, is_demo FROM users WHERE id = ?").bind(row.user_id).first<{ status: string; is_demo: number }>();
@@ -360,6 +381,7 @@ authRoutes.post("/magic-link/verify", async (c) => {
     c.env.DB.prepare("UPDATE magic_links SET used_at = ? WHERE user_id = ? AND used_at IS NULL AND purpose = 'login'").bind(t, row.user_id),
     c.env.DB.prepare("UPDATE users SET last_login_at = ? WHERE id = ?").bind(t, row.user_id),
   ]);
+  await audit(c, "login.success", row.user_id, { via: "email_link" });
   await createSession(c, row.user_id);
   return c.json({ ok: true });
 });

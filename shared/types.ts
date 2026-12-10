@@ -510,6 +510,36 @@ export interface UserDTO {
   workspaces: Array<{ id: string; name: string; role: RoleRef }>;
   createdAt: number;
   lastLoginAt: number | null;
+  /** Two-step verification is on (an admin can turn it off: DELETE /api/users/:id/mfa). */
+  mfa?: true;
+}
+
+/** GET /api/me/mfa: the user's two-step verification (TOTP authenticator + recovery codes). */
+export interface MfaStatusDTO {
+  enabled: boolean;
+  /** Setup started, waiting for the first code (a new phone while `enabled`). */
+  pending: boolean;
+  enabledAt: number | null;
+  recoveryLeft: number;
+}
+
+/** POST /api/me/mfa/setup: the secret for the authenticator app (QR of `otpauth`). */
+export interface MfaSetupDTO {
+  secret: string;
+  otpauth: string;
+}
+
+/** A security event (GET /api/me/security-log, GET /api/admin/audit-log). */
+export interface AuditEntryDTO {
+  id: string;
+  at: number;
+  userId: string | null;
+  /** "session", "device", "api_key:<id>" or "anonymous" (sign-in attempts). */
+  actor: string | null;
+  action: string;
+  ip: string | null;
+  userAgent: string | null;
+  data: Record<string, unknown> | null;
 }
 
 /** Body of POST /api/invitations */

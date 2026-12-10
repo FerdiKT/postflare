@@ -75,8 +75,10 @@ device token does the same.)
 - `GET /me` → `MeDTO` `{ user, instancePermissions, workspaces, currentWorkspaceId }`.
 - `POST /me/workspace` `{ workspaceId }` → `{ ok, currentWorkspaceId }`: the default for requests without
   `X-Workspace-Id` (and for the next app start).
-- `PATCH /me` `{ name?, email? }`; `POST /me/password` `{ current, next }` (signs out the user's other sessions and
-  devices, this device stays signed in).
+- `PATCH /me` `{ name? }`. Email and password changes are web-only since 10 Dec 2026 (`403 code session_required`
+  with a device token or an API key; docs/security.md).
+- `POST /auth/device` answers `401 {code: "mfa_required"}` when the user has two-step verification on: send the
+  6-digit code (or a recovery code) as `otp` with the email and password, or pair with the QR code instead.
 - `GET /workspaces` → `WorkspaceDTO[]` (with `memberCount`); members and invitations: see the README "Users,
   workspaces and roles".
 

@@ -63,6 +63,9 @@ import type {
   InvitationDTO,
   InvitationLookupDTO,
   MeDTO,
+  MfaSetupDTO,
+  MfaStatusDTO,
+  AuditEntryDTO,
   MemberDTO,
   PermissionInfo,
   RoleDTO,
@@ -212,10 +215,10 @@ export const api = {
   auth: {
     status: () => get<AuthStatus>("/auth/status"),
     setup: (input: SetupInput) => request<{ ok: true }>("POST", "/auth/setup", input),
-    login: (email: string, password: string, turnstileToken?: string) => request<{ ok: true }>("POST", "/auth/login", { email, password, turnstileToken }),
+    login: (email: string, password: string, turnstileToken?: string, otp?: string) => request<{ ok: true }>("POST", "/auth/login", { email, password, turnstileToken, otp }),
     logout: () => request<{ ok: true }>("POST", "/auth/logout"),
     magicLink: (email: string, turnstileToken?: string) => request<{ ok: true }>("POST", "/auth/magic-link", { email, turnstileToken }),
-    verifyMagicLink: (token: string) => request<{ ok: true }>("POST", "/auth/magic-link/verify", { token }),
+    verifyMagicLink: (token: string, otp?: string) => request<{ ok: true }>("POST", "/auth/magic-link/verify", { token, otp }),
     signup: (input: SignupInput) => request<SignupDTO>("POST", "/auth/signup", input),
     verifySignup: (token: string) => request<{ ok: true; workspaceId: string }>("POST", "/auth/signup/verify", { token }),
     /** "Request access" (/apply, signup_mode apply): `{ ok }` whether or not the email applied before. */
@@ -244,7 +247,15 @@ export const api = {
   },
   me: {
     get: () => get<MeDTO>("/me"),
-    update: (body: { name?: string; email?: string }) => request<MeDTO["user"]>("PATCH", "/me", body),
+    update: (body: { name?: string; email?: string; currentPassword?: string }) => request<MeDTO["user"]>("PATCH", "/me", body),
+    securityLog: () => get<{ items: AuditEntryDTO[] }>("/me/security-log?limit=30"),
+    mfa: {
+      status: () => get<MfaStatusDTO>("/me/mfa"),
+      setup: (otp?: string) => request<MfaSetupDTO>("POST", "/me/mfa/setup", { otp }),
+      enable: (code: string) => request<MfaStatusDTO & { recoveryCodes: string[] }>("POST", "/me/mfa/enable", { code }),
+      disable: (otp: string) => request<MfaStatusDTO>("POST", "/me/mfa/disable", { otp }),
+      recovery: (otp: string) => request<{ recoveryCodes: string[] }>("POST", "/me/mfa/recovery", { otp }),
+    },
     changePassword: (current: string, next: string) => request<{ ok: true }>("POST", "/me/password", { current, next }),
     setWorkspace: (workspaceId: string) => request<{ ok: true; currentWorkspaceId: string }>("POST", "/me/workspace", { workspaceId }),
   },
@@ -268,6 +279,8 @@ export const api = {
     list: () => get<UserDTO[]>("/users"),
     update: (id: string, body: { roleId?: string; status?: UserStatus; name?: string }) => request<UserDTO>("PATCH", `/users/${id}`, body),
     remove: (id: string) => request<{ ok: true }>("DELETE", `/users/${id}`),
+    /** Turns off the user's two-step verification (lost phone); signs them out everywhere. */
+    resetMfa: (id: string) => request<{ ok: true }>("DELETE", `/users/${id}/mfa`),
   },
   /** Admin → Requests (instance.users.manage). */
   accessRequests: {

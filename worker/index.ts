@@ -218,10 +218,12 @@ export async function dailyJobs(env: Env): Promise<void> {
     env.DB.prepare("DELETE FROM devices WHERE NOT EXISTS (SELECT 1 FROM sessions s WHERE s.id = devices.session_id AND s.expires_at > ?)").bind(now()).run(),
     env.DB.prepare("DELETE FROM upload_links WHERE expires_at < ?").bind(now() - 7 * 24 * 60 * 60 * 1000).run(),
     env.DB.prepare(
-      "DELETE FROM settings WHERE (key LIKE 'login_fail:%' OR key LIKE 'magic_link:%' OR key LIKE 'demo_login:%' OR key LIKE 'signup:%' OR key LIKE 'pair_fail:%' OR key LIKE 'app_login:%' OR key LIKE 'apply:%') AND json_extract(value, '$.until') < ?",
+      "DELETE FROM settings WHERE (key LIKE 'login_fail:%' OR key LIKE 'magic_link:%' OR key LIKE 'demo_login:%' OR key LIKE 'signup:%' OR key LIKE 'pair_fail:%' OR key LIKE 'app_login:%' OR key LIKE 'apply:%' OR key LIKE 'pw_fail:%' OR key LIKE 'mfa_fail:%') AND json_extract(value, '$.until') < ?",
     )
       .bind(now())
       .run(),
+    // Security log (worker/lib/audit.ts): 180 days.
+    env.DB.prepare("DELETE FROM audit_log WHERE at < ?").bind(now() - 180 * 24 * 60 * 60 * 1000).run(),
     env.DB.prepare("DELETE FROM invitations WHERE accepted_at IS NULL AND expires_at < ?").bind(now() - 30 * 24 * 60 * 60 * 1000).run(),
     // Access requests: only rejected ones go, 180 days after their last change (the rest is history for the admins).
     env.DB.prepare("DELETE FROM access_requests WHERE status = 'rejected' AND updated_at < ?").bind(now() - 180 * 24 * 60 * 60 * 1000).run(),

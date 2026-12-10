@@ -1,3 +1,4 @@
+import { audit } from "../lib/audit";
 import { Hono } from "hono";
 import type { ApiKeyDTO } from "../../shared/types";
 import { enforce } from "../billing/entitlements";
@@ -95,7 +96,9 @@ settingsRoutes.post("/keys", forbidDemoUser, requirePermission("apikeys.manage")
   if (!name?.trim()) return c.json({ error: "Name is required" }, 400);
   // Hosted mode: the plan must include API access.
   await enforce(c, { api: 1 });
-  return c.json(await createApiKey(c.env, name.trim().slice(0, 100), c.var.user.id, wsId(c)), 201);
+  const key = await createApiKey(c.env, name.trim().slice(0, 100), c.var.user.id, wsId(c));
+  await audit(c, "apikey.create", c.var.user.id, { keyId: key.id, name: name.trim().slice(0, 100), workspaceId: wsId(c) });
+  return c.json(key, 201);
 });
 
 settingsRoutes.delete("/keys/:id", requirePermission("apikeys.manage"), async (c) => {
@@ -104,5 +107,6 @@ settingsRoutes.delete("/keys/:id", requirePermission("apikeys.manage"), async (c
     .bind(...(all ? [c.req.param("id"), wsId(c)] : [c.req.param("id"), wsId(c), c.var.user.id]))
     .run();
   if (!res.meta.changes) return c.json({ error: "Not found" }, 404);
+  await audit(c, "apikey.delete", c.var.user.id, { keyId: c.req.param("id"), workspaceId: wsId(c) });
   return c.json({ ok: true });
 });

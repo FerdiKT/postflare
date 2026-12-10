@@ -382,7 +382,7 @@ A device token cannot create API keys (`POST /keys`) or pairing codes: credentia
   `pushLogin` (APNs configured and a device with push on) and `appStoreUrl`.
 - `GET /overview` accepts `todayStart` / `weekStart` (ms) and adds `periods { today, week, todayStart, weekStart }`
   (posts by status in each period) and `failures` (latest 5 failed / needs_check). Its reads are one D1 batch.
-- `POST /me/password` with a device token keeps that device signed in (other sessions and devices end).
+- `POST /me/password` and email changes are web-session only (docs/security.md).
 - `POST /me/workspace` works with device tokens too.
 
 ## Media URLs and thumbnails

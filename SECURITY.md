@@ -23,6 +23,10 @@ redeploying from an up-to-date checkout.
 - Passwords are hashed with PBKDF2-SHA256 at 20,000 iterations (what fits the Workers Free plan's CPU budget). Online
   guessing is throttled (5 failures per IP or IPv6 /64 and 10 per email per 15 minutes), but use long, unique
   passwords: an offline attack on a leaked database is cheaper than with a slower hash.
+- Turn on two-step verification (Profile → Two-step verification: an authenticator app plus recovery codes). It is off
+  by default and does not affect API keys, MCP or scheduled posts. Password and email changes need a web session and
+  the current password; an API key cannot make them. Sign-ins and security changes are in an audit log (180 days).
+  Details: docs/security.md.
 - Sign-in links by email are off unless an instance admin turns them on (Admin → Instance settings). Links are single
   use, expire after 15 minutes, carry the token in the URL fragment (only its SHA-256 is stored) and are spent by a
   button press on `/auth/link`, not by opening the page, so mail scanners cannot use them. Requests answer the same for

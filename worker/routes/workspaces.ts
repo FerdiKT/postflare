@@ -22,7 +22,10 @@ import {
   passwordError,
   rolePermissions,
 } from "../lib/users";
-import { now } from "../lib/util";
+import { now, parseJson } from "../lib/util";
+import { audit, listAudit } from "../lib/audit";
+import { getSetting, setSetting } from "../lib/settings";
+import { disableMfa, enableMfa, mfaEnabled, mfaRequiredBody, mfaStatus, regenerateRecovery, startSetup, verifyOtp } from "../lib/mfa";
 
 type Ctx = Context<AppEnv>;
 
@@ -104,10 +107,36 @@ meRoutes.get("/me", async (c) => {
   return c.json(me);
 });
 
+// ---------- Password / email changes: web session only, current password, throttled (10 Dec 2026) ----------
+
+const PW_MAX_FAILURES = 5;
+const PW_LOCK_MS = 15 * 60 * 1000;
+const sessionOnly = (c: Ctx) =>
+  c.json({ error: "Your password and email can only be changed in Postflare on the web (Profile), not with an API key or the app", code: "session_required" }, 403);
+
+/**
+ * Checks the user's current password for a sensitive change, with its own throttle (5 wrong passwords per 15 minutes
+ * per user, kept in D1). Null when it matches, else the error response.
+ */
+async function checkCurrentPassword(c: Ctx, current: unknown, what: string): Promise<Response | null> {
+  const key = `pw_fail:${c.var.user.id}`;
+  const f = parseJson<{ n: number; until: number }>(await getSetting(c.env.DB, key), { n: 0, until: 0 });
+  if (f.n >= PW_MAX_FAILURES && f.until > Date.now()) return c.json({ error: "Too many wrong passwords, try again in a few minutes" }, 429);
+  const row = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id = ?").bind(c.var.user.id).first<{ password_hash: string }>();
+  if (row && (await verifyPassword(typeof current === "string" ? current : "", row.password_hash))) {
+    if (f.n) await c.env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key).run();
+    return null;
+  }
+  await setSetting(c.env.DB, key, JSON.stringify({ n: (f.until > Date.now() ? f.n : 0) + 1, until: Date.now() + PW_LOCK_MS }));
+  await audit(c, "password.fail", c.var.user.id, { for: what });
+  return c.json({ error: "Current password is wrong", code: "wrong_password" }, 400);
+}
+
 meRoutes.patch("/me", forbidDemoUser, async (c) => {
-  const body = await c.req.json<{ name?: string; email?: string }>().catch(() => ({}) as { name?: string; email?: string });
+  const body = await c.req.json<{ name?: string; email?: string; currentPassword?: string }>().catch(() => ({}) as { name?: string; email?: string; currentPassword?: string });
   const sets: string[] = [];
   const binds: unknown[] = [];
+  let newEmail: string | null = null;
   if (body.name !== undefined) {
     const name = normalizeName(body.name);
     if (!name) return c.json({ error: "Name is required" }, 400);
@@ -117,7 +146,15 @@ meRoutes.patch("/me", forbidDemoUser, async (c) => {
     const email = normalizeEmail(body.email);
     if (!email) return c.json({ error: "A valid email is required" }, 400);
     if (email.toLowerCase().endsWith("@postflare.local")) return c.json({ error: "Use your real email address" }, 400);
-    sets.push("email = ?") && binds.push(email);
+    if (email.toLowerCase() !== c.var.user.email.toLowerCase()) {
+      // The email is a sign-in identifier (and receives sign-in links): only from the web, with the current password.
+      if (c.var.auth !== "session") return sessionOnly(c);
+      if (!body.currentPassword) return c.json({ error: "Enter your current password to change your email", code: "password_required" }, 400);
+      const wrong = await checkCurrentPassword(c, body.currentPassword, "email");
+      if (wrong) return wrong;
+      sets.push("email = ?") && binds.push(email);
+      newEmail = email;
+    }
   }
   if (sets.length) {
     try {
@@ -128,26 +165,39 @@ meRoutes.patch("/me", forbidDemoUser, async (c) => {
       if (/UNIQUE/i.test(String(err))) return c.json({ error: "This email is already used by another user" }, 409);
       throw err;
     }
+    if (newEmail) await audit(c, "email.change", c.var.user.id, { from: c.var.user.email, to: newEmail });
   }
   const row = await c.env.DB.prepare("SELECT id, name, email FROM users WHERE id = ?").bind(c.var.user.id).first<{ id: string; name: string; email: string }>();
   return c.json({ ...row, role: c.var.user.role });
 });
 
-/** Change own password; signs out the user's other sessions and devices (the iOS app calling this stays signed in). */
+/**
+ * Change own password: web session only (never an API key or a device token), with the current password (throttled).
+ * Signs out the user's other sessions and devices; this browser gets a fresh session. API keys keep working.
+ */
 export async function changePassword(c: Ctx) {
+  if (c.var.auth !== "session") return sessionOnly(c);
   const { current, next } = await c.req.json<{ current?: string; next?: string }>().catch(() => ({}) as { current?: string; next?: string });
-  const row = await c.env.DB.prepare("SELECT password_hash FROM users WHERE id = ?").bind(c.var.user.id).first<{ password_hash: string }>();
-  if (!row || !(await verifyPassword(current ?? "", row.password_hash))) return c.json({ error: "Current password is wrong" }, 400);
+  const wrong = await checkCurrentPassword(c, current, "password");
+  if (wrong) return wrong;
   const pwError = passwordError(next);
   if (pwError) return c.json({ error: pwError }, 400);
   await c.env.DB.batch([
     c.env.DB.prepare("UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?").bind(await hashPassword(next!), now(), c.var.user.id),
-    c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ? AND id != ?").bind(c.var.user.id, c.var.auth === "device" ? c.var.sessionId! : ""),
+    c.env.DB.prepare("DELETE FROM devices WHERE user_id = ?").bind(c.var.user.id),
+    c.env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(c.var.user.id),
   ]);
-  // Fresh session for this browser (API key callers keep using their key).
-  if (c.var.auth === "session") await createSession(c, c.var.user.id, c.var.workspace?.id ?? null);
+  await audit(c, "password.change", c.var.user.id);
+  await createSession(c, c.var.user.id, c.var.workspace?.id ?? null);
   return c.json({ ok: true });
 }
+
+/** GET /api/me/security-log: the user's own security events (sign-ins, password, email, two-step, API keys). */
+meRoutes.get("/me/security-log", async (c) => {
+  if (c.var.auth === "api_key") return sessionOnly(c);
+  const before = Number(c.req.query("before")) || undefined;
+  return c.json({ items: await listAudit(c.env.DB, { userId: c.var.user.id, before, limit: Number(c.req.query("limit")) || 50 }) });
+});
 
 meRoutes.post("/me/password", forbidDemoUser, changePassword);
 
@@ -293,4 +343,57 @@ workspaceRoutes.delete("/workspaces/:id/members/:userId", async (c) => {
     c.env.DB.prepare("UPDATE sessions SET workspace_id = NULL WHERE workspace_id = ? AND user_id = ?").bind(ws.id, target.user_id),
   ]);
   return c.json({ ok: true });
+});
+
+// ---------- Two-step verification (worker/lib/mfa.ts): web session only, off until the user turns it on ----------
+
+const readOtpBody = (c: Ctx) => c.req.json<{ code?: unknown; otp?: unknown }>().catch(() => ({}) as { code?: unknown; otp?: unknown });
+
+meRoutes.get("/me/mfa", async (c) => {
+  if (c.var.auth === "api_key") return sessionOnly(c);
+  return c.json(await mfaStatus(c.env.DB, c.var.user.id));
+});
+
+/** Starts enrollment: a pending secret + otpauth:// URI (QR). Replacing an active factor (new phone) needs a code. */
+meRoutes.post("/me/mfa/setup", forbidDemoUser, async (c) => {
+  if (c.var.auth !== "session") return sessionOnly(c);
+  const body = await readOtpBody(c);
+  if (await mfaEnabled(c.env.DB, c.var.user.id)) {
+    const r = await verifyOtp(c, c.var.user.id, body.otp);
+    if (!r.ok) return c.json(mfaRequiredBody(r), r.status);
+  }
+  const out = await startSetup(c.env, c.var.user.id, c.var.user.email);
+  await audit(c, "mfa.setup", c.var.user.id);
+  return c.json(out, 201);
+});
+
+/** Confirms enrollment with a code → on; recovery codes are shown once. Other sessions and app devices sign out. */
+meRoutes.post("/me/mfa/enable", forbidDemoUser, async (c) => {
+  if (c.var.auth !== "session") return sessionOnly(c);
+  const body = await readOtpBody(c);
+  const code = typeof body.code === "string" ? body.code : "";
+  if (!code.trim()) return c.json({ error: "Enter the 6-digit code from your authenticator app" }, 400);
+  const r = await enableMfa(c, c.var.user.id, code, c.var.sessionId ?? null);
+  if ("error" in r) return c.json({ error: r.error }, r.status);
+  return c.json({ ...(await mfaStatus(c.env.DB, c.var.user.id)), recoveryCodes: r.recoveryCodes });
+});
+
+/** Turns it off: needs a code (authenticator or recovery code) while it is on; drops an unfinished setup otherwise. */
+meRoutes.post("/me/mfa/disable", forbidDemoUser, async (c) => {
+  if (c.var.auth !== "session") return sessionOnly(c);
+  const body = await readOtpBody(c);
+  const r = await verifyOtp(c, c.var.user.id, body.otp);
+  if (!r.ok) return c.json(mfaRequiredBody(r), r.status);
+  await disableMfa(c, c.var.user.id);
+  return c.json(await mfaStatus(c.env.DB, c.var.user.id));
+});
+
+/** New recovery codes (the old ones stop working). Needs a code. */
+meRoutes.post("/me/mfa/recovery", forbidDemoUser, async (c) => {
+  if (c.var.auth !== "session") return sessionOnly(c);
+  if (!(await mfaEnabled(c.env.DB, c.var.user.id))) return c.json({ error: "Two-step verification is off" }, 409);
+  const body = await readOtpBody(c);
+  const r = await verifyOtp(c, c.var.user.id, body.otp);
+  if (!r.ok) return c.json(mfaRequiredBody(r), r.status);
+  return c.json({ recoveryCodes: await regenerateRecovery(c, c.var.user.id) });
 });

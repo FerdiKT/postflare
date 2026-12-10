@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { AlertTriangle, BellRing, Bot, CheckCircle2, KeyRound, Lock, Plus, QrCode as QrIcon, RefreshCw, Smartphone, SquareTerminal, Trash2, UserRound } from "lucide-react";
+import { AlertTriangle, BellRing, Bot, CheckCircle2, KeyRound, Lock, Plus, QrCode as QrIcon, RefreshCw, ShieldCheck, History, Smartphone, SquareTerminal, Trash2, UserRound } from "lucide-react";
 import { QrCode } from "../components/QrCode";
 import { InitialsAvatar } from "../components/ui/Avatar";
 import { Button, IconButton } from "../components/ui/Button";
@@ -11,7 +11,7 @@ import { Notice, Section } from "../components/ui/Section";
 import { useToast } from "../components/ui/Toast";
 import { api } from "../lib/api";
 import { countdown, useNow, useVisiblePoll } from "../lib/poll";
-import type { PairingCodeDTO } from "../lib/types";
+import type { MfaSetupDTO, PairingCodeDTO } from "../lib/types";
 import { useApp } from "../lib/app";
 import { isPlaceholderEmail, useSession } from "../lib/session";
 import { formatDateTime, relativeTime } from "../lib/time";
@@ -27,10 +27,12 @@ export function ProfilePage() {
       <div className="space-y-6">
         <ProfileSection />
         <PasswordSection />
+        <MfaSection />
         <IphoneSection />
         <KeysSection onCreated={setToken} />
         <CliSection />
         <DocsSection token={token} />
+        <SecurityLogSection />
       </div>
     </>
   );
@@ -76,6 +78,7 @@ function ProfileSection() {
   const placeholder = isPlaceholderEmail(user.email);
   const [name, setName] = useState(user.name);
   const [email, setEmail] = useState(placeholder ? "" : user.email);
+  const [currentPassword, setCurrentPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -83,17 +86,19 @@ function ProfileSection() {
     setEmail(isPlaceholderEmail(user.email) ? "" : user.email);
   }, [user.name, user.email]);
 
-  const dirty = name.trim() !== user.name || (email.trim() !== "" && email.trim() !== user.email);
+  const emailChanged = email.trim() !== "" && email.trim() !== user.email;
+  const dirty = name.trim() !== user.name || emailChanged;
 
   async function save(e: FormEvent) {
     e.preventDefault();
     setError(null);
     setBusy(true);
     try {
-      const body: { name?: string; email?: string } = {};
+      const body: { name?: string; email?: string; currentPassword?: string } = {};
       if (name.trim() !== user.name) body.name = name.trim();
-      if (email.trim() && email.trim() !== user.email) body.email = email.trim();
+      if (emailChanged) Object.assign(body, { email: email.trim(), currentPassword });
       await api.me.update(body);
+      setCurrentPassword("");
       await refresh();
       toast.success("Profile saved");
     } catch (err) {
@@ -140,8 +145,15 @@ function ProfileSection() {
             )}
           </Field>
         </div>
+        {emailChanged && (
+          <Field label="Current password" help="Needed to change the email you sign in with.">
+            {(id) => (
+              <Input id={id} type="password" autoComplete="current-password" value={currentPassword} onChange={(e) => setCurrentPassword(e.target.value)} required />
+            )}
+          </Field>
+        )}
         {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
-        <Button type="submit" variant="primary" loading={busy} disabled={!dirty || !name.trim()}>
+        <Button type="submit" variant="primary" loading={busy} disabled={!dirty || !name.trim() || (emailChanged && !currentPassword)}>
           Save
         </Button>
       </form>
@@ -195,6 +207,206 @@ function PasswordSection() {
           Change password
         </Button>
       </form>
+    </Section>
+  );
+}
+
+/**
+ * Two-step verification (TOTP authenticator + 10 recovery codes). Off until the user turns it on; then password and
+ * email-link sign-ins also ask for a code. API keys, MCP and the iPhone app keep working.
+ */
+function MfaSection() {
+  const toast = useToast();
+  const { tz } = useApp();
+  const { data: status, refetch: reload } = useFetch("me:mfa", () => api.me.mfa.status());
+  const [setup, setSetup] = useState<MfaSetupDTO | null>(null);
+  const [code, setCode] = useState("");
+  const [codes, setCodes] = useState<string[] | null>(null);
+  const [action, setAction] = useState<"disable" | "recovery" | "replace" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function run(fn: () => Promise<void>) {
+    setBusy(true);
+    setError(null);
+    try {
+      await fn();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const start = (otp?: string) =>
+    run(async () => {
+      setSetup(await api.me.mfa.setup(otp));
+      setAction(null);
+      setCode("");
+    });
+
+  const confirmSetup = (e: FormEvent) => {
+    e.preventDefault();
+    return run(async () => {
+      const r = await api.me.mfa.enable(code.trim());
+      setSetup(null);
+      setCode("");
+      if (r.recoveryCodes.length) setCodes(r.recoveryCodes);
+      toast.success(r.recoveryCodes.length ? "Two-step verification is on" : "New phone connected", r.recoveryCodes.length ? "Other sessions and app sign-ins were signed out." : undefined);
+      reload();
+    });
+  };
+
+  const submitAction = (e: FormEvent) => {
+    e.preventDefault();
+    return run(async () => {
+      if (action === "disable") {
+        await api.me.mfa.disable(code.trim());
+        toast.success("Two-step verification is off");
+      } else if (action === "recovery") {
+        setCodes((await api.me.mfa.recovery(code.trim())).recoveryCodes);
+      } else if (action === "replace") {
+        return start(code.trim());
+      }
+      setAction(null);
+      setCode("");
+      reload();
+    });
+  };
+
+  const codeInput = (label: string, help?: string) => (
+    <Field label={label} help={help}>
+      {(id) => <Input id={id} autoFocus inputMode="numeric" autoComplete="one-time-code" value={code} onChange={(e) => setCode(e.target.value)} placeholder="123456" maxLength={20} required />}
+    </Field>
+  );
+
+  return (
+    <Section
+      icon={<ShieldCheck />}
+      title="Two-step verification"
+      description="Ask for a code from an authenticator app (1Password, Google Authenticator, Authy…) when you sign in with your password or an email link."
+    >
+      <div className="max-w-xl space-y-4">
+        {!status ? (
+          <Skeleton className="h-10 w-64" />
+        ) : setup ? (
+          <form onSubmit={confirmSetup} className="space-y-4">
+            <p className="text-sm">Scan this QR code with your authenticator app, then enter the 6-digit code it shows.</p>
+            <QrCode value={setup.otpauth} size={176} label="Authenticator QR code" />
+            <p className="text-xs text-zinc-500">
+              Can't scan? Enter this key: <code className="font-mono break-all">{setup.secret}</code> <CopyButton text={setup.secret} />
+            </p>
+            {codeInput("Code from the app")}
+            {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+            <div className="flex gap-2">
+              <Button type="submit" variant="primary" loading={busy} disabled={!code.trim()}>
+                {status.enabled ? "Use this phone" : "Turn on"}
+              </Button>
+              <Button type="button" onClick={() => (setSetup(null), setCode(""), setError(null))}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : action ? (
+          <form onSubmit={submitAction} className="space-y-4">
+            {codeInput(
+              action === "disable" ? "Code to turn it off" : action === "recovery" ? "Code to create new recovery codes" : "Code from your current phone",
+              "The 6-digit code from your authenticator app, or a recovery code.",
+            )}
+            {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+            <div className="flex gap-2">
+              <Button type="submit" variant={action === "disable" ? "danger" : "primary"} loading={busy} disabled={!code.trim()}>
+                {action === "disable" ? "Turn off" : "Continue"}
+              </Button>
+              <Button type="button" onClick={() => (setAction(null), setCode(""), setError(null))}>
+                Cancel
+              </Button>
+            </div>
+          </form>
+        ) : status.enabled ? (
+          <>
+            <p className="flex items-center gap-2 text-sm">
+              <CheckCircle2 className="size-4 text-emerald-600" /> On since {status.enabledAt ? formatDateTime(status.enabledAt, tz, { year: "numeric" }) : "—"} · {status.recoveryLeft} recovery code(s) left
+            </p>
+            {status.recoveryLeft <= 3 && <Notice tone="amber">Few recovery codes left. Create new ones and keep them somewhere safe.</Notice>}
+            {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+            <div className="flex flex-wrap gap-2">
+              <Button onClick={() => setAction("recovery")}>New recovery codes</Button>
+              <Button onClick={() => setAction("replace")}>New phone</Button>
+              <Button variant="danger" onClick={() => setAction("disable")}>
+                Turn off
+              </Button>
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="text-sm text-zinc-500">Off. API keys, MCP connections and the iPhone app are not affected when you turn it on.</p>
+            {error && <p className="text-sm text-red-600 dark:text-red-400">{error}</p>}
+            <Button variant="primary" loading={busy} onClick={() => start()}>
+              Set up
+            </Button>
+          </>
+        )}
+      </div>
+      <Dialog open={!!codes} onClose={() => setCodes(null)} title="Recovery codes">
+        <div className="space-y-4">
+          <p className="text-sm">
+            Each code signs you in once if you lose your phone. Save them now (password manager or printed): they are not shown again.
+          </p>
+          <CodeBlock code={(codes ?? []).join("\n")} />
+          <div className="flex gap-2">
+            <Button variant="primary" onClick={() => setCodes(null)}>
+              I saved them
+            </Button>
+          </div>
+        </div>
+      </Dialog>
+    </Section>
+  );
+}
+
+const AUDIT_LABELS: Record<string, string> = {
+  "login.success": "Signed in",
+  "login.fail": "Wrong password",
+  "login.mfa_fail": "Wrong two-step code at sign-in",
+  "password.change": "Password changed",
+  "password.fail": "Wrong current password",
+  "email.change": "Email changed",
+  "mfa.setup": "Two-step setup started",
+  "mfa.enable": "Two-step verification turned on",
+  "mfa.replace": "Two-step moved to a new phone",
+  "mfa.disable": "Two-step verification turned off",
+  "mfa.recovery": "New recovery codes",
+  "mfa.recovery_used": "Recovery code used",
+  "mfa.fail": "Wrong two-step code",
+  "apikey.create": "API key created",
+  "apikey.delete": "API key deleted",
+};
+
+/** The user's own recent security events (GET /api/me/security-log). */
+function SecurityLogSection() {
+  const { tz } = useApp();
+  const { data } = useFetch("me:security-log", () => api.me.securityLog());
+  return (
+    <Section icon={<History />} title="Security activity" description="Sign-ins, password and email changes, two-step verification and API keys (180 days).">
+      {!data ? (
+        <Skeleton className="h-24 w-full" />
+      ) : data.items.length === 0 ? (
+        <p className="text-sm text-zinc-500">Nothing yet.</p>
+      ) : (
+        <ul className="divide-y divide-zinc-100 text-sm dark:divide-zinc-800">
+          {data.items.map((e) => (
+            <li key={e.id} className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5 py-2">
+              <span className={e.action.endsWith("fail") ? "text-red-600 dark:text-red-400" : undefined}>{AUDIT_LABELS[e.action] ?? e.action}</span>
+              <span className="text-xs text-zinc-500">
+                {formatDateTime(e.at, tz, { year: "numeric" })}
+                {e.ip ? ` · ${e.ip}` : ""}
+                {e.actor?.startsWith("api_key") ? " · API key" : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
     </Section>
   );
 }

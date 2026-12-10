@@ -58,6 +58,9 @@ export function AuthPage({
   const [captchaReset, setCaptchaReset] = useState(0);
   const captchaAction = setup || !turnstileSiteKey ? null : linkMode ? "magic_link" : loginCaptcha ? "login" : null;
   const [withApp, setWithApp] = useState(false);
+  // Two-step verification: shown once the server answers "mfa_required" for a right password.
+  const [otpNeeded, setOtpNeeded] = useState(false);
+  const [otp, setOtp] = useState("");
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -74,11 +77,16 @@ export function AuthPage({
         return setSentTo(email.trim());
       }
       if (setup) await api.auth.setup({ name: name.trim(), email: email.trim(), password, workspaceName: workspaceName.trim() || undefined, ...(askToken ? { setupToken: token.trim() } : {}) });
-      else await api.auth.login(email.trim(), password, turnstileToken);
+      else await api.auth.login(email.trim(), password, turnstileToken, otpNeeded ? otp.trim() : undefined);
       onDone();
     } catch (err) {
       // 429: throttled, 403: disabled account: both are not "wrong password" and deserve a calmer tone.
       const status = err instanceof ApiError ? err.status : 0;
+      if (!setup && !linkMode && err instanceof ApiError && err.code === "mfa_required" && !otpNeeded) {
+        setOtpNeeded(true);
+        if (captchaAction) setCaptchaReset((n) => n + 1);
+        return;
+      }
       setError({ message: errorMessage(err), tone: status === 429 || status === 403 ? "amber" : "red" });
       // After 3 failed sign-ins the server wants the bot check too: show the widget, the next try sends its token.
       if (!setup && !linkMode && err instanceof ApiError && (err.captchaRequired || err.code === "captcha")) setLoginCaptcha(true);
@@ -177,6 +185,23 @@ export function AuthPage({
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={setup ? "At least 8 characters" : "••••••••"}
+                required
+              />
+            )}
+          </Field>
+        )}
+        {!setup && !linkMode && otpNeeded && (
+          <Field label="Two-step verification code" help="The 6-digit code from your authenticator app, or one of your recovery codes.">
+            {(id) => (
+              <Input
+                id={id}
+                autoFocus
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                value={otp}
+                onChange={(e) => setOtp(e.target.value)}
+                placeholder="123456"
+                maxLength={20}
                 required
               />
             )}
