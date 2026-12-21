@@ -115,9 +115,37 @@ app.get("/", async (c) => {
     .on("head", {
       element(el) {
         el.append(`<meta property="og:url" content="${origin}/">`, { html: true });
+        el.append(`<link rel="canonical" href="${origin}/">`, { html: true });
+        el.append(
+          `<script type="application/ld+json">${JSON.stringify({
+            "@context": "https://schema.org",
+            "@type": "SoftwareApplication",
+            name: "Postflare",
+            url: `${origin}/`,
+            applicationCategory: "BusinessApplication",
+            operatingSystem: "Web, Cloudflare Workers",
+            description:
+              "Open-source, self-hosted social media scheduler. Compose once, schedule and publish to 36 networks from your own Cloudflare account.",
+            offers: { "@type": "Offer", price: "0", priceCurrency: "USD" },
+            license: "https://github.com/FerdiKT/postflare/blob/main/LICENSE",
+          })}</script>`,
+          { html: true },
+        );
       },
     })
     .transform(res);
+});
+// Crawlers: the landing and legal pages are public; the app, API and media are not indexed.
+app.get("/robots.txt", (c) => {
+  const origin = new URL(c.req.url).origin;
+  return c.text(`User-agent: *\nDisallow: /api/\nDisallow: /oauth/\nDisallow: /m/\nDisallow: /u/\nDisallow: /a/\nDisallow: /mcp\n\nSitemap: ${origin}/sitemap.xml\n`);
+});
+app.get("/sitemap.xml", (c) => {
+  const origin = new URL(c.req.url).origin;
+  const urls = ["/", "/privacy/", "/terms/", "/support"].map((p) => `<url><loc>${origin}${p}</loc></url>`).join("");
+  return c.body(`<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${urls}</urlset>`, 200, {
+    "Content-Type": "application/xml; charset=utf-8",
+  });
 });
 // Public live demo (DEMO_MODE=true): signs in as the demo user and opens the app.
 app.get("/demo", demoPage);
