@@ -5,6 +5,8 @@ import { cn } from "../../lib/format";
 import { IconButton } from "./Button";
 
 const stack: symbol[] = [];
+/** Body overflow before the first overlay opened: shared, because overlays can close in any order. */
+let savedOverflow = "";
 const FOCUSABLE = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
 
 /** Shared overlay behaviour: portal, Escape (topmost only), focus trap, scroll lock, focus restore. */
@@ -14,9 +16,9 @@ export function useOverlay(open: boolean, onClose: () => void, panel: React.RefO
   useEffect(() => {
     if (!open) return;
     const id = Symbol();
+    if (!stack.length) savedOverflow = document.body.style.overflow;
     stack.push(id);
     const previous = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const t = setTimeout(() => {
       const el = panel.current;
@@ -47,7 +49,7 @@ export function useOverlay(open: boolean, onClose: () => void, panel: React.RefO
       clearTimeout(t);
       stack.splice(stack.indexOf(id), 1);
       document.removeEventListener("keydown", onKey);
-      if (!stack.length) document.body.style.overflow = prevOverflow;
+      if (!stack.length) document.body.style.overflow = savedOverflow;
       previous?.focus?.();
     };
   }, [open, panel]);
